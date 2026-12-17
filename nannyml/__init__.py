@@ -34,13 +34,20 @@ __email__ = 'niels@nannyml.com'
 __version__ = '0.13.1'
 
 import logging
-
-from dotenv import load_dotenv
 from importlib import import_module
 
+from dotenv import load_dotenv
 
 from .calibration import Calibrator, IsotonicCalibrator, needs_calibration
-from .chunk import Chunk, Chunker, CountBasedChunker, DefaultChunker, PeriodBasedChunker, SizeBasedChunker
+from .chunk import (
+    Chunk,
+    Chunker,
+    CountBasedChunker,
+    DefaultChunker,
+    PeriodBasedChunker,
+    RollingChunker,
+    SizeBasedChunker,
+)
 from .data_quality import MissingValuesCalculator, NumericalRangeCalculator, UnseenValuesCalculator
 from .datasets import (
     load_modified_california_housing_dataset,
@@ -72,7 +79,6 @@ from .stats import (
     SummaryStatsSumCalculator,
 )
 from .usage_logging import UsageEvent, disable_usage_logging, enable_usage_logging, log_usage
-
 
 _optional_dependencies = {
     'DatabaseWriter': '.io.db',

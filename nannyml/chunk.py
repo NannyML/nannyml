@@ -156,13 +156,12 @@ class Chunker(abc.ABC):
             The list of chunks
 
         """
-        if self.timestamp_column_name:
-            if self.timestamp_column_name not in data.columns:
-                raise InvalidArgumentsException(
-                    f"timestamp column '{self.timestamp_column_name}' not in columns: {list(data.columns)}."
-                )
+        if self.timestamp_column_name and self.timestamp_column_name not in data.columns:
+            raise InvalidArgumentsException(
+                f"timestamp column '{self.timestamp_column_name}' not in columns: {list(data.columns)}."
+            )
 
-            data = data.sort_values(by=[self.timestamp_column_name]).reset_index(drop=True)
+        data = self._prepare_data(data)
 
         try:
             chunks = self._split(data)
@@ -184,6 +183,11 @@ class Chunker(abc.ABC):
             )
 
         return chunks
+
+    def _prepare_data(self, data: pd.DataFrame) -> pd.DataFrame:
+        if self.timestamp_column_name:
+            return data.sort_values(by=[self.timestamp_column_name]).reset_index(drop=True)
+        return data
 
     # TODO wording
     @abc.abstractmethod
@@ -308,6 +312,83 @@ class PeriodBasedChunker(Chunker):
                 f"Please verify if you've specified the correct date column."
             )
 
+        return chunks
+
+
+class RollingChunker(Chunker):
+    """Split ordered observations into complete, possibly overlapping windows.
+
+    Both sizes count rows. Window endpoints are anchored to the start of each
+    input, so appending rows never moves a previously emitted window.
+    """
+
+    def __init__(
+        self,
+        window_size: int,
+        step_size: int,
+        timestamp_column_name: Optional[str] = None,
+        max_windows: Optional[int] = None,
+    ):
+        """Create a rolling chunker.
+
+        Parameters
+        ----------
+        window_size : int
+            Number of observations per window.
+        step_size : int
+            Number of new observations between windows, at most window_size.
+        timestamp_column_name : str, optional
+            Sort by this timestamp, preserving input order for ties.
+            Without a timestamp, use the order of the input rows.
+        max_windows : int, optional
+            Reject a split that would produce more than this many windows.
+        """
+        super().__init__(timestamp_column_name)
+        sizes = {'window_size': window_size, 'step_size': step_size}
+        if max_windows is not None:
+            sizes['max_windows'] = max_windows
+        for name, value in sizes.items():
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise InvalidArgumentsException(f'{name} must be a positive integer.')
+        if step_size > window_size:
+            raise InvalidArgumentsException('step_size must not exceed window_size.')
+        self.window_size = window_size
+        self.step_size = step_size
+        self.max_windows = max_windows
+
+    def _prepare_data(self, data: pd.DataFrame) -> pd.DataFrame:
+        if not self.timestamp_column_name:
+            return data.reset_index(drop=True)
+        dates = pd.to_datetime(data[self.timestamp_column_name], errors='coerce')
+        if dates.isna().any():
+            raise InvalidArgumentsException(f"Missing or invalid timestamps in '{self.timestamp_column_name}'.")
+        return data.assign(**{self.timestamp_column_name: dates}).sort_values(
+            self.timestamp_column_name, kind='mergesort', ignore_index=True
+        )
+
+    def _split(self, data: pd.DataFrame) -> List[Chunk]:
+        if len(data) < self.window_size:
+            raise ChunkerException(f'Need at least window_size={self.window_size} observations, got {len(data)}.')
+        starts = range(0, len(data) - self.window_size + 1, self.step_size)
+        if self.max_windows is not None and len(starts) > self.max_windows:
+            raise ChunkerException(
+                f'This split would create {len(starts)} windows, exceeding max_windows={self.max_windows}. '
+                'Increase step_size or max_windows.'
+            )
+
+        chunks = []
+        timestamps = data[self.timestamp_column_name] if self.timestamp_column_name else None
+        for start in starts:
+            end = start + self.window_size - 1
+            chunks.append(
+                Chunk(
+                    key=f'[{start}:{end}]',
+                    # Calculators may modify their input. Isolate observations shared by multiple windows.
+                    data=data.iloc[start : end + 1].copy(),
+                    start_datetime=timestamps.iloc[start] if timestamps is not None else None,
+                    end_datetime=timestamps.iloc[end] if timestamps is not None else None,
+                )
+            )
         return chunks
 
 
