@@ -162,7 +162,7 @@ class Chunker(abc.ABC):
                     f"timestamp column '{self.timestamp_column_name}' not in columns: {list(data.columns)}."
                 )
 
-            data = data.sort_values(by=[self.timestamp_column_name]).reset_index(drop=True)
+            data = data.sort_values(by=[self.timestamp_column_name], kind="stable").reset_index(drop=True)
 
         try:
             chunks = self._split(data)
@@ -346,7 +346,8 @@ class SizeBasedChunker(Chunker):
 
             - ``'keep'``: keep the incomplete Chunk (containing less than ``chunk_size`` observations)
 
-            - ``'append'``: append leftover observations to the last complete Chunk (overfilling it)
+            - ``'append'``: append leftover observations to the last complete Chunk (overfilling it),
+              or keep them as a single Chunk when there is no complete Chunk
 
             Defaults to ``'keep'``.
 
@@ -396,15 +397,13 @@ class SizeBasedChunker(Chunker):
 
         # deal with unassigned observations
         if data.shape[0] % self.chunk_size != 0:
-            incomplete_chunk = _create_chunk(
-                index=self.chunk_size * (data.shape[0] // self.chunk_size),
-                data=data,
-                chunk_size=(data.shape[0] % self.chunk_size),
-            )
-            if self.incomplete == 'keep':
-                chunks += [incomplete_chunk]
-            elif self.incomplete == 'append':
-                chunks[-1] = chunks[-1].merge(incomplete_chunk)
+            if self.incomplete in ('keep', 'append'):
+                # Extend the last slice by position. Its final timestamp can
+                # equal the first timestamp of the remainder.
+                start = len(chunks) * self.chunk_size
+                if self.incomplete == 'append' and chunks:
+                    start = chunks.pop().start_index
+                chunks.append(_create_chunk(index=start, data=data, chunk_size=len(data) - start))
             elif self.incomplete == 'drop':
                 pass
             else:

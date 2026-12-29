@@ -295,6 +295,27 @@ def test_size_based_chunker_appends_to_last_chunk_when_incomplete_set_to_append(
     assert len(sut) == 6
 
 
+def test_append_retains_a_batch_smaller_than_the_chunk_size():  # noqa: D103
+    data = pd.DataFrame({'value': range(3)})
+    chunker = SizeBasedChunker(chunk_size=5, incomplete='append')
+
+    chunks = chunker.split(data)
+
+    assert len(chunks) == 1
+    assert chunks[0].key == '[0:2]'
+    pd.testing.assert_frame_equal(chunks[0].data, data)
+
+
+def test_append_keeps_observations_in_order_across_equal_timestamps():  # noqa: D103
+    data = pd.DataFrame({'value': range(20), 'time': Timestamp('2024-01-01')})
+    chunker = SizeBasedChunker(chunk_size=8, incomplete='append', timestamp_column_name='time')
+
+    chunks = chunker.split(data)
+
+    assert [chunk.key for chunk in chunks] == ['[0:7]', '[8:19]']
+    pd.testing.assert_frame_equal(pd.concat([chunk.data for chunk in chunks]), data)
+
+
 def test_size_based_chunker_uses_observations_to_set_chunk_date_boundaries(sample_chunk_data):  # noqa: D103
     chunker = SizeBasedChunker(chunk_size=5000, timestamp_column_name='timestamp')
     sut = chunker.split(sample_chunk_data)
