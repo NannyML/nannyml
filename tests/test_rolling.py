@@ -53,6 +53,66 @@ def test_timestamp_order_is_stable_and_boundaries_survive_column_selection():
         chunker.split(data[['x']])
 
 
+def test_time_windows_use_elapsed_time_and_keep_ties_together():
+    origin = pd.Timestamp('2026-01-01 09:00', tz='UTC')
+    times = origin + pd.to_timedelta([61, 0, 1, 60, 1, 62.5, 3, 60], unit='min')
+    data = pd.DataFrame({'time': times, 'x': range(8)})
+    chunker = nml.RollingChunker('1h', '1min', timestamp_column_name='time', max_windows=3)
+    chunks = chunker.split(data, columns=['x'])
+    assert [c.data.x.tolist() for c in chunks] == [[1, 2, 4, 6], [2, 4, 6, 3, 7], [6, 3, 7, 0]]
+    assert [(c.start_index, c.end_index) for c in chunks] == [(0, 3), (1, 5), (3, 6)]
+    assert [c.start_datetime for c in chunks] == list(pd.date_range(origin, periods=3, freq='min'))
+    assert [c.end_datetime for c in chunks] == list(pd.date_range(origin + pd.Timedelta('1h'), periods=3, freq='min'))
+    assert all(c.data.columns.tolist() == ['x'] for c in chunks)
+    chunks[0].data.iloc[1, 0] = -1
+    assert chunks[1].data.x.iloc[0] == data.x.iloc[2] == 2
+
+
+def test_disjoint_time_windows_skip_gaps_without_moving_the_grid():
+    times = pd.to_datetime(['2026-01-01 09:00', '2026-01-01 12:15', '2026-01-01 13:15'])
+    data = pd.DataFrame({'time': times})
+    hour = pd.Timedelta(hours=1)
+    chunks = nml.RollingChunker(hour, hour, timestamp_column_name='time').split(data)
+    assert [c.start_datetime.hour for c in chunks] == [9, 12]
+    assert [c.end_datetime.hour for c in chunks] == [10, 13]
+    assert [c.chunk_index for c in chunks] == [0, 1]
+    assert [len(c) for c in chunks] == [1, 1]
+    with pytest.raises(nml.ChunkerException, match='max_windows'):
+        nml.RollingChunker('1h', '1min', timestamp_column_name='time', max_windows=10).split(data)
+
+
+def test_time_window_requires_a_full_duration_and_a_timestamp():
+    with pytest.raises(nml.InvalidArgumentsException, match='timestamp_column_name'):
+        nml.RollingChunker('1h', '1min')
+    chunker = nml.RollingChunker('1h', '1min', timestamp_column_name='time')
+    data = pd.DataFrame({'time': pd.date_range('2026-01-01', periods=60, freq='min')})
+    for frame in [data, data.iloc[:0]]:
+        with pytest.raises(nml.ChunkerException, match='window_size'):
+            chunker.split(frame)
+    data.loc[0, 'time'] = pd.NaT
+    with pytest.raises(nml.InvalidArgumentsException, match='time'):
+        chunker.split(data)
+
+
+@pytest.mark.parametrize(
+    'window, step',
+    [
+        (100, '10min'),
+        ('1h', 1),
+        ('1h', '0min'),
+        ('1h', '-1min'),
+        ('1h', '2h'),
+        ('1h', 'NaT'),
+        ('1h', '10'),
+        ('bad', '1h'),
+        ('1M', '1D'),
+    ],
+)
+def test_invalid_time_windows(window, step):
+    with pytest.raises(nml.InvalidArgumentsException):
+        nml.RollingChunker(window, step, timestamp_column_name='time')
+
+
 def test_trailing_smoothing_keeps_index_and_raw_values():
     from nannyml.smoothing import exponential_moving_average, moving_average
 
@@ -93,6 +153,38 @@ def test_rolling_accuracy_matches_pandas_without_crossing_reference_boundary(pre
     assert result['chunk', 'end_index'].tolist() == list(range(199, 1200, 100))
     expected = analysis.label.eq(analysis.prediction).rolling(200).mean().iloc[199::100]
     np.testing.assert_allclose(result['accuracy', 'value'], expected)
+
+
+def test_time_windows_match_independent_accuracy_calculations_and_estimates(predictions):
+    from nannyml.plots.rolling import plot_rolling
+
+    reference = predictions.iloc[:1200].copy()
+    analysis = predictions.iloc[1200:].copy()
+    analysis = analysis.drop(index=[1202, 1207, 1218, 1310, 1395])
+    config = dict(
+        y_true='label',
+        y_pred='prediction',
+        y_pred_proba='p',
+        problem_type='classification_binary',
+        metrics=['accuracy'],
+        timestamp_column_name='time',
+    )
+    windows = nml.RollingChunker('2h', '30min', timestamp_column_name='time')
+    calculator = nml.PerformanceCalculator(**config, chunker=windows).fit(reference.copy())
+    estimator = nml.CBPE(**config, chunker=windows).fit(reference.copy())
+    independent = nml.CBPE(**config, chunk_size=120).fit(reference.copy())
+    realized = calculator.calculate(analysis.copy()).filter(period='analysis').to_df()
+    result = estimator.estimate(analysis.drop(columns='label'))
+    estimates = result.filter(period='analysis').to_df()
+    ends = pd.date_range('2022-01-01 22:00', '2022-01-02 15:30', freq='30min')
+    assert list(realized['chunk', 'end_date']) == list(ends)
+    assert list(plot_rolling(result, 'accuracy').data[-1].x) == list(ends)
+    for i, end in enumerate(ends):
+        subset = analysis[(analysis.time >= end - pd.Timedelta('2h')) & (analysis.time < end)]
+        assert realized['accuracy', 'value'].iloc[i] == pytest.approx(subset.prediction.eq(subset.label).mean())
+        expected = independent.estimate(subset.drop(columns='label')).filter(period='analysis').to_df()
+        for key in ['value', 'sampling_error', 'lower_confidence_boundary', 'upper_confidence_boundary']:
+            assert estimates['accuracy', key].iloc[i] == pytest.approx(expected['accuracy', key].iloc[0])
 
 
 def test_rolling_cbpe_matches_estimates_on_separate_windows(predictions):
