@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import abc
 import logging
-from copy import copy
 from enum import Enum
 from logging import Logger
 from typing import Any, Callable, Dict, Optional, Type
@@ -246,6 +245,17 @@ class MethodFactory:
         return inner_wrapper
 
 
+def _bin_probabilities(reference: np.ndarray, counts: np.ndarray, total: int) -> tuple[np.ndarray, np.ndarray]:
+    """Count observations outside the reference bins before normalizing."""
+    # Summing probabilities may leave a rounding residual even for identical
+    # samples. Both distances take a square root, amplifying this error.
+    outside = total - counts.sum()
+    if outside > 0:
+        counts = np.append(counts, outside)
+        reference = np.append(reference, 0)
+    return reference, counts / total
+
+
 @MethodFactory.register(key='jensen_shannon', feature_type=FeatureType.CONTINUOUS)
 class ContinuousJensenShannonDistance(Method):
     """Calculates Jensen-Shannon distance.
@@ -288,18 +298,14 @@ class ContinuousJensenShannonDistance(Method):
         return self
 
     def _calculate(self, data: pd.Series):
-        reference_proba_in_bins = copy(self._reference_proba_in_bins)
         data = _remove_nans(data)
         if data.empty:
             return np.nan
 
-        len_data = len(data)
-        data_proba_in_bins = np.histogram(data, bins=self._bins)[0] / len_data
-
-        leftover = 1 - np.sum(data_proba_in_bins)
-        if leftover > 0:
-            data_proba_in_bins = np.append(data_proba_in_bins, leftover)
-            reference_proba_in_bins = np.append(reference_proba_in_bins, 0)
+        counts = np.histogram(data, bins=self._bins)[0]
+        reference_proba_in_bins, data_proba_in_bins = _bin_probabilities(
+            self._reference_proba_in_bins, counts, len(data)
+        )
 
         distance = jensenshannon(reference_proba_in_bins, data_proba_in_bins, base=2)
 
@@ -344,7 +350,6 @@ class CategoricalJensenShannonDistance(Method):
         return self
 
     def _calculate(self, data: pd.Series):
-        reference_proba_in_bins = copy(self._reference_proba_in_bins)
         data = _remove_nans(data)
         if data.empty:
             return np.nan
@@ -352,12 +357,10 @@ class CategoricalJensenShannonDistance(Method):
         data_unique, data_counts = np.unique(data, return_counts=True)
         data_counts_dic = dict(zip(data_unique, data_counts))
         data_count_on_ref_bins = [data_counts_dic[key] if key in data_counts_dic else 0 for key in self._bins]
-        data_proba_in_bins = np.array(data_count_on_ref_bins) / len(data)
-
-        leftover = 1 - np.sum(data_proba_in_bins)
-        if leftover > 0:
-            data_proba_in_bins = np.append(data_proba_in_bins, leftover)
-            reference_proba_in_bins = np.append(reference_proba_in_bins, 0)
+        counts = np.array(data_count_on_ref_bins)
+        reference_proba_in_bins, data_proba_in_bins = _bin_probabilities(
+            self._reference_proba_in_bins, counts, len(data)
+        )
 
         distance = jensenshannon(reference_proba_in_bins, data_proba_in_bins, base=2)
 
@@ -744,13 +747,10 @@ class ContinuousHellingerDistance(Method):
         data = _remove_nans(data)
         if data.empty:
             return np.nan
-        reference_proba_in_bins = copy(self._reference_proba_in_bins)
-        data_proba_in_bins = np.histogram(data, bins=self._bins)[0] / len(data)
-
-        leftover = 1 - np.sum(data_proba_in_bins)
-        if leftover > 0:
-            data_proba_in_bins = np.append(data_proba_in_bins, leftover)
-            reference_proba_in_bins = np.append(reference_proba_in_bins, 0)
+        counts = np.histogram(data, bins=self._bins)[0]
+        reference_proba_in_bins, data_proba_in_bins = _bin_probabilities(
+            self._reference_proba_in_bins, counts, len(data)
+        )
 
         distance = np.sqrt(np.sum((np.sqrt(reference_proba_in_bins) - np.sqrt(data_proba_in_bins)) ** 2)) / np.sqrt(2)
 
@@ -797,17 +797,14 @@ class CategoricalHellingerDistance(Method):
         data = _remove_nans(data)
         if data.empty:
             return np.nan
-        reference_proba_in_bins = copy(self._reference_proba_in_bins)
 
         data_unique, data_counts = np.unique(data, return_counts=True)
         data_counts_dic = dict(zip(data_unique, data_counts))
         data_count_on_ref_bins = [data_counts_dic[key] if key in data_counts_dic else 0 for key in self._bins]
-        data_proba_in_bins = np.array(data_count_on_ref_bins) / len(data)
-
-        leftover = 1 - np.sum(data_proba_in_bins)
-        if leftover > 0:
-            data_proba_in_bins = np.append(data_proba_in_bins, leftover)
-            reference_proba_in_bins = np.append(reference_proba_in_bins, 0)
+        counts = np.array(data_count_on_ref_bins)
+        reference_proba_in_bins, data_proba_in_bins = _bin_probabilities(
+            self._reference_proba_in_bins, counts, len(data)
+        )
 
         distance = np.sqrt(np.sum((np.sqrt(reference_proba_in_bins) - np.sqrt(data_proba_in_bins)) ** 2)) / np.sqrt(2)
 

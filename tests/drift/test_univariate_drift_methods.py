@@ -21,6 +21,26 @@ chunker = CountBasedChunker(1)
 threshold = ConstantThreshold(lower=None, upper=0.1)
 
 
+@pytest.mark.parametrize(
+    'method, values, unseen',
+    [
+        (ContinuousHellingerDistance, range(7), -1),
+        (ContinuousJensenShannonDistance, range(7), -1),
+        (CategoricalHellingerDistance, list('abcdef'), 'g'),
+        (CategoricalJensenShannonDistance, list('abcdef'), 'g'),
+    ],
+)
+def test_drift_counts_only_observations_outside_reference_bins(method, values, unseen):
+    """Rounding normalized bin counts must not create a new bin."""
+    reference = pd.Series(values, name='A')
+    metric = method(chunker=chunker, threshold=threshold)
+    metric.fit(reference)
+
+    assert metric.calculate(reference) == 0
+    assert metric.calculate(pd.Series([unseen, unseen], name='A')) == pytest.approx(1)
+    assert metric.calculate(reference) == 0
+
+
 def test_js_for_0_distance():  # noqa: D103
     np.random.seed(1)
     reference = pd.Series(np.random.choice(np.linspace(0, 2, 6), 10_000), name='A')
