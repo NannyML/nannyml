@@ -11,8 +11,8 @@ import abc
 import copy
 import logging
 import warnings
-from datetime import datetime
-from typing import List, Optional
+from datetime import datetime, timedelta
+from typing import List, Optional, Union
 
 import numpy as np
 import pandas as pd
@@ -156,13 +156,12 @@ class Chunker(abc.ABC):
             The list of chunks
 
         """
-        if self.timestamp_column_name:
-            if self.timestamp_column_name not in data.columns:
-                raise InvalidArgumentsException(
-                    f"timestamp column '{self.timestamp_column_name}' not in columns: {list(data.columns)}."
-                )
+        if self.timestamp_column_name and self.timestamp_column_name not in data.columns:
+            raise InvalidArgumentsException(
+                f"timestamp column '{self.timestamp_column_name}' not in columns: {list(data.columns)}."
+            )
 
-            data = data.sort_values(by=[self.timestamp_column_name]).reset_index(drop=True)
+        data = self._prepare_data(data)
 
         try:
             chunks = self._split(data)
@@ -184,6 +183,11 @@ class Chunker(abc.ABC):
             )
 
         return chunks
+
+    def _prepare_data(self, data: pd.DataFrame) -> pd.DataFrame:
+        if self.timestamp_column_name:
+            return data.sort_values(by=[self.timestamp_column_name]).reset_index(drop=True)
+        return data
 
     # TODO wording
     @abc.abstractmethod
@@ -308,6 +312,133 @@ class PeriodBasedChunker(Chunker):
                 f"Please verify if you've specified the correct date column."
             )
 
+        return chunks
+
+
+class RollingChunker(Chunker):
+    """Split ordered observations into complete, possibly overlapping windows.
+
+    Specify both sizes as row counts or both as fixed durations. Each split
+    starts at its first observation. Time windows include the start and exclude
+    the end. Only nonempty windows ending by the latest timestamp are emitted.
+    """
+
+    def __init__(
+        self,
+        window_size: Union[int, str, timedelta],
+        step_size: Union[int, str, timedelta],
+        timestamp_column_name: Optional[str] = None,
+        max_windows: Optional[int] = None,
+    ):
+        """Create a rolling chunker.
+
+        Parameters
+        ----------
+        window_size : int, str or timedelta
+            Number of observations or elapsed time per window, e.g. 100 or '1h'.
+        step_size : int, str or timedelta
+            Number of new observations or time between updates, e.g. 10 or '1min'.
+            Must be positive and at most window_size.
+        timestamp_column_name : str, optional
+            Required for durations. Sort by this timestamp, preserving input order
+            for ties. Without a timestamp, use the order of the input rows.
+        max_windows : int, optional
+            Limit the number of scheduled windows per split, including empty ones.
+        """
+        super().__init__(timestamp_column_name)
+        if max_windows is not None and (
+            isinstance(max_windows, bool) or not isinstance(max_windows, int) or max_windows < 1
+        ):
+            raise InvalidArgumentsException('max_windows must be a positive integer.')
+        self.window_size = self._parse_size(window_size, 'window_size')
+        self.step_size = self._parse_size(step_size, 'step_size')
+        if isinstance(self.window_size, int) != isinstance(self.step_size, int):
+            raise InvalidArgumentsException('Use two row counts or two durations for window_size and step_size.')
+        if not isinstance(self.window_size, int) and not timestamp_column_name:
+            raise InvalidArgumentsException('Time windows require timestamp_column_name.')
+        if self.step_size > self.window_size:
+            raise InvalidArgumentsException('step_size must not exceed window_size.')
+        self.max_windows = max_windows
+
+    @staticmethod
+    def _parse_size(value: Union[int, str, timedelta], name: str) -> Union[int, pd.Timedelta]:
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return value
+        if isinstance(value, (str, timedelta)):
+            try:
+                # Only fixed offsets have a duration in nanoseconds (months and years do not).
+                size = pd.Timedelta(pd.tseries.frequencies.to_offset(value).nanos, unit='ns')
+                if size > pd.Timedelta(0):
+                    return size
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise InvalidArgumentsException(f'{name} must be a fixed duration.') from exc
+        raise InvalidArgumentsException(f'{name} must be a positive integer or a positive fixed duration.')
+
+    def _prepare_data(self, data: pd.DataFrame) -> pd.DataFrame:
+        if not self.timestamp_column_name:
+            return data.reset_index(drop=True)
+        dates = pd.to_datetime(data[self.timestamp_column_name], errors='coerce')
+        if dates.isna().any():
+            raise InvalidArgumentsException(f"Missing or invalid timestamps in '{self.timestamp_column_name}'.")
+        return data.assign(**{self.timestamp_column_name: dates}).sort_values(
+            self.timestamp_column_name, kind='mergesort', ignore_index=True
+        )
+
+    def _check_budget(self, count: int) -> None:
+        if self.max_windows is not None and count > self.max_windows:
+            raise ChunkerException(
+                f'This split would create {count} windows, exceeding max_windows={self.max_windows}. '
+                'Increase step_size or max_windows.'
+            )
+
+    def _split_by_time(self, data: pd.DataFrame) -> List[Chunk]:
+        times = pd.DatetimeIndex(data[self.timestamp_column_name])
+        if times.empty or times[-1] - times[0] < self.window_size:
+            raise ChunkerException(f'Need timestamps spanning at least window_size={self.window_size}.')
+        count = 1 + (times[-1] - times[0] - self.window_size) // self.step_size
+        self._check_budget(count)
+        chunks = []
+        index = 0
+        while index < count:
+            start = times[0] + index * self.step_size
+            end = start + self.window_size
+            left = times.searchsorted(start, side='left')
+            right = times.searchsorted(end, side='left')
+            if left == right:
+                # Jump to the first scheduled end after the next observation.
+                index += 1 + (times[left] - end) // self.step_size
+                continue
+            chunks.append(
+                Chunk(
+                    key=f'[{start}, {end})',
+                    data=data.iloc[left:right].copy(),
+                    start_datetime=start,
+                    end_datetime=end,
+                )
+            )
+            index += 1
+        return chunks
+
+    def _split(self, data: pd.DataFrame) -> List[Chunk]:
+        if not isinstance(self.window_size, int):
+            return self._split_by_time(data)
+        if len(data) < self.window_size:
+            raise ChunkerException(f'Need at least window_size={self.window_size} observations, got {len(data)}.')
+        starts = range(0, len(data) - self.window_size + 1, self.step_size)
+        self._check_budget(len(starts))
+        chunks = []
+        timestamps = data[self.timestamp_column_name] if self.timestamp_column_name else None
+        for start in starts:
+            end = start + self.window_size - 1
+            chunks.append(
+                Chunk(
+                    key=f'[{start}:{end}]',
+                    # Calculators may modify their input. Isolate observations shared by multiple windows.
+                    data=data.iloc[start : end + 1].copy(),
+                    start_datetime=timestamps.iloc[start] if timestamps is not None else None,
+                    end_datetime=timestamps.iloc[end] if timestamps is not None else None,
+                )
+            )
         return chunks
 
 

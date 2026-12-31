@@ -199,6 +199,99 @@ You can then provide your custom chunker to the appropriate calculator or estima
     :path: ./example_notebooks/Tutorial - Chunking.ipynb
     :cells: 16
 
+Rolling windows
+---------------
+
+Suppose you need 1,000 predictions for a useful estimate, but want to update it every 100 predictions.
+Pass :class:`~nannyml.chunk.RollingChunker` to the calculator or estimator through its ``chunker`` argument.
+The existing size-based and period-based chunkers continue to produce non-overlapping chunks.
+
+Windows by number of observations
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. code-block:: python
+
+    import nannyml as nml
+    from nannyml.plots.rolling import plot_rolling
+    from nannyml.smoothing import exponential_moving_average
+
+    reference, analysis, targets = nml.load_synthetic_car_loan_dataset()
+    windows = nml.RollingChunker(
+        window_size=1000, step_size=100, timestamp_column_name='timestamp', max_windows=500
+    )
+    config = dict(
+        metrics=['accuracy'], y_true='repaid', y_pred='y_pred', y_pred_proba='y_pred_proba',
+        problem_type='classification_binary', timestamp_column_name='timestamp', chunker=windows,
+    )
+    estimator = nml.CBPE(**config).fit(reference.copy())
+    estimates = estimator.estimate(analysis.copy())
+    figure = plot_rolling(estimates, 'accuracy', smoothing_window=3)
+    values = estimates.filter(period='analysis').to_df()['accuracy', 'value']
+    smoothed = exponential_moving_average(values, alpha=0.5)
+
+    # Check the same windows when labels arrive.
+    calculator = nml.PerformanceCalculator(**config).fit(reference.copy())
+    realized = calculator.calculate(analysis.merge(targets, on='id', validate='one_to_one'))
+
+Rows 0–999 form the first window, rows 100–1,099 the next. A timestamp column is optional here.
+It determines the order of the rows. The number of observations in each window stays fixed even
+when the time between predictions varies.
+
+For N rows, width W and step S, a split produces 1 + floor((N - W) / S) windows. Setting S equal to W
+gives disjoint windows.
+
+Windows by elapsed time
+~~~~~~~~~~~~~~~~~~~~~~~
+
+To monitor the latest hour of transactions every minute, specify two fixed durations and a timestamp
+column. The number of transactions per window now varies with traffic.
+
+.. code-block:: python
+
+    import pandas as pd
+    import nannyml as nml
+
+    windows = nml.RollingChunker(
+        window_size='1h', step_size='1min', timestamp_column_name='timestamp', max_windows=200
+    )
+    transactions = pd.DataFrame({
+        'timestamp': pd.to_datetime([
+            '2026-01-01 09:00', '2026-01-01 09:01', '2026-01-01 09:01',
+            '2026-01-01 09:30', '2026-01-01 10:00', '2026-01-01 10:02',
+        ])
+    })
+    chunks = windows.split(transactions)
+    assert [len(chunk) for chunk in chunks] == [4, 4, 2]
+
+The first window starts at 09:00 and includes transactions up to, but excluding, 10:00.
+The transaction at 10:00 enters the next window, which spans 09:01 to 10:01. The last timestamp
+confirms that the window ending at 10:02 is complete. Empty windows are skipped without changing
+the update schedule. The plot uses the scheduled end even if no transaction occurred at that time.
+
+You can pass fixed pandas frequency strings or ``timedelta`` values. A day is 24 hours.
+Calendar months have variable length and cannot be used. Mixing a row count with a duration is invalid.
+
+Using either window type
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+The step must be positive and no larger than the window. Supply the timestamp column name to both
+the chunker and the calculator or estimator when using timestamps. Ties retain their input order.
+The split restarts for each input, including reference and analysis. Each input must span at least
+one full window. Incomplete trailing windows are omitted. No rows are retained between calls.
+
+Smaller steps increase computation and memory use because each window holds its own copy of the
+observations. Set ``max_windows`` to limit the number of scheduled windows per split before any copies
+are made. This limit includes empty time windows.
+
+The plot places each value at the end of its window. Hover to inspect the sampling error.
+When the estimator provides confidence bounds, the band refers to each raw estimate individually.
+Adjacent windows share observations, so consecutive alerts can reflect the same event. This also
+affects thresholds learned from the reference windows. Check their behaviour on representative data.
+
+Use ``nannyml.smoothing.moving_average(values, window=3)`` or the exponential average above to
+summarize the trend within one period. These averages operate on metric values, not the underlying
+observations. They leave the original estimates, bounds and alerts unchanged.
+
 Chunks on plots with results
 ----------------------------
 
