@@ -232,3 +232,13 @@ def test_wasserstein_estimated_matches_exact_with_value_below_reference_min():  
     estimated = wass_dist.fit(reference).calculate(analysis)
     exact = wasserstein_distance(reference, analysis)
     assert estimated == pytest.approx(exact, rel=1e-3)
+
+
+@pytest.mark.parametrize('copies', [1, 2, 10])
+def test_estimated_wasserstein_left_tail_is_invariant_to_repetition(copies):  # noqa: D103
+    # Equal mass at 0 and 1 puts the reference in the estimated path.
+    # Moving the lower half to -1 costs 0.5, regardless of the chunk size.
+    reference = pd.Series([0.0, 1.0] * 5_000, name='A')
+    analysis = pd.Series([-1.0, 1.0] * copies, name='A')
+    method = WassersteinDistance(chunker=chunker, threshold=threshold)
+    assert method.fit(reference).calculate(analysis) == pytest.approx(0.5)

@@ -671,7 +671,7 @@ class WassersteinDistance(Method):
                 term_smaller = np.sum((y)[:-1] * np.diff(x))
                 term_smaller = term_smaller * amount_smaller
             else:
-                term_smaller, amount_smaller = 0, 0
+                term_smaller = 0
 
             if n_bigger > 0:
                 amount_bigger = (n_bigger + 1) / len(data)
