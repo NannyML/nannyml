@@ -7033,4 +7033,4 @@ db = ["psycopg2-binary", "sqlmodel"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.9,<3.13"
-content-hash = "1ac9ce895dcbf87b48d28ff6935a497d8c0a1d0166f4a3d2545d653a52159340"
+content-hash = "b48f814cf94a07ea4f9fea20a30380a4975523f69077b40e53673fd8b8d03586"

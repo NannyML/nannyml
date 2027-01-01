@@ -33,6 +33,7 @@ python = ">=3.9,<3.13"
 numpy = ">=1.23"
 
 scipy = ">=1.9.2"
+statsmodels = ">=0.14"
 
 pandas = ">=1.4"
 

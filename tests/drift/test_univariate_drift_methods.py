@@ -216,3 +216,29 @@ def test_method_logs_warning_when_upper_threshold_is_overridden_by_metric_limits
         f'{method.display_name} upper threshold value 2 overridden by '
         f'upper threshold value limit {method.upper_threshold_value_limit}' in caplog.messages
     )
+
+
+def test_wasserstein_estimated_matches_exact_with_value_below_reference_min():  # noqa: D103
+    # one analysis value below the reference minimum must not shift the
+    # within-range CDF by an extra 1/n (regression of the 'estimated' path)
+    from scipy.stats import wasserstein_distance
+
+    rng = np.random.default_rng(3)
+    reference = pd.Series(rng.lognormal(10, 1, 50_000), name='A')
+    analysis = rng.lognormal(10, 1, 500)
+    analysis[0] = reference.min() * 0.99
+    analysis = pd.Series(analysis, name='A')
+    wass_dist = WassersteinDistance(chunker=chunker, threshold=threshold)
+    estimated = wass_dist.fit(reference).calculate(analysis)
+    exact = wasserstein_distance(reference, analysis)
+    assert estimated == pytest.approx(exact, rel=1e-3)
+
+
+@pytest.mark.parametrize('copies', [1, 2, 10])
+def test_estimated_wasserstein_left_tail_is_invariant_to_repetition(copies):  # noqa: D103
+    # Equal mass at 0 and 1 puts the reference in the estimated path.
+    # Moving the lower half to -1 costs 0.5, regardless of the chunk size.
+    reference = pd.Series([0.0, 1.0] * 5_000, name='A')
+    analysis = pd.Series([-1.0, 1.0] * copies, name='A')
+    method = WassersteinDistance(chunker=chunker, threshold=threshold)
+    assert method.fit(reference).calculate(analysis) == pytest.approx(0.5)
